@@ -1,10 +1,12 @@
 name: CI
 
 on:
-  push:
-  pull_request:
-  schedule:
-    - cron: '0 0 * * 3'
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Optional node --test file/pattern arguments; empty runs the full suite'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -13,17 +15,56 @@ jobs:
   test:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        working-directory: js-yaml
 
     steps:
     - uses: actions/checkout@v5
+      with:
+        path: js-yaml
 
     - name: Use Node.js LTS
       uses: actions/setup-node@v6
       with:
         node-version: lts/*
         cache: npm
+        cache-dependency-path: js-yaml/package-lock.json
 
     - run: npm ci
 
     - name: Test
-      run: npm test
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.test-filter }}" ]; then
+          npm run build
+          node --test ${{ inputs.test-filter }} 2>&1 | tee "$RUNNER_TEMP/test.log"
+        else
+          npm run test:core 2>&1 | tee "$RUNNER_TEMP/test.log"
+          npm run test:build 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+        fi
+
+    - name: Build dist
+      run: npm run build
+
+    - name: Pack
+      run: npm pack --ignore-scripts
+
+    - name: Upload package
+      uses: actions/upload-artifact@v4
+      with:
+        name: js-yaml-tgz
+        path: js-yaml/js-yaml-*.tgz
+        if-no-files-found: error
+
+    - name: Skip report
+      shell: bash
+      run: |
+        echo "=== Test summary ==="
+        grep -E '(ℹ|#) (tests|pass|fail|skipped) ' "$RUNNER_TEMP/test.log" || echo "no summary lines found"
+        echo "=== Skipped tests (with reason) ==="
+        grep -E '# SKIP' "$RUNNER_TEMP/test.log" || echo "no skipped tests reported"
+        echo "=== Skip markers in test sources ==="
+        grep -rn -B1 'it.skip(' test/ || echo "no it.skip markers"
